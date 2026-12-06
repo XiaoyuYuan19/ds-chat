@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DeepSeek">
+<meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16171a" media="(prefers-color-scheme: dark)">
+<title>DeepSeek</title>
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/app-180.png?v=3">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/app-192.png?v=3">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<style>
+:root{--bg:#f7f7f8;--panel:#fff;--text:#1d1d1f;--muted:#8a8a92;--line:#e4e4e8;--me:#4d6bfe;--me-text:#fff;--code:#f0f0f3}
+@media (prefers-color-scheme: dark){:root{--bg:#16171a;--panel:#212226;--text:#ececf0;--muted:#8d8e96;--line:#2f3036;--me:#4d6bfe;--me-text:#fff;--code:#2a2b30}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;display:flex;flex-direction:column;height:100dvh}
+header{display:flex;align-items:center;gap:8px;padding:calc(env(safe-area-inset-top) + 8px) 16px 8px;border-bottom:1px solid var(--line);background:var(--bg)}
+header h1{font-size:17px;margin:0;flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#menu{font-size:18px;line-height:1;padding:4px 9px}
+#shade{position:fixed;inset:0;background:rgba(0,0,0,.35);opacity:0;pointer-events:none;transition:opacity .2s;z-index:10}
+#drawer{position:fixed;top:0;bottom:0;left:0;width:min(82vw,320px);background:var(--bg);border-right:1px solid var(--line);transform:translateX(-100%);transition:transform .22s ease;z-index:11;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+body.open #shade{opacity:1;pointer-events:auto}
+body.open #drawer{transform:none}
+#drawer .top{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);font-weight:600}
+#sessions{flex:1;overflow-y:auto;padding:8px;padding-bottom:calc(env(safe-area-inset-bottom) + 8px)}
+.sess{display:flex;align-items:center;border-radius:10px}
+.sess.cur{background:var(--panel)}
+.sess .pick{flex:1;min-width:0;text-align:left;background:none;border:none;padding:10px 10px}
+.sess .t{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
+.sess .d{display:block;color:var(--muted);font-size:12px}
+.sess .del{background:none;border:none;color:var(--muted);font-size:18px;padding:8px 12px}
+select,button{font:inherit;color:inherit}
+select{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font-size:14px}
+.icon{background:none;border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:14px}
+#log{flex:1;overflow-y:auto;padding:16px;-webkit-overflow-scrolling:touch}
+.msg{max-width:100%;margin:0 0 16px;word-wrap:break-word;overflow-wrap:anywhere}
+.me{margin-left:auto;width:fit-content;max-width:85%;background:var(--me);color:var(--me-text);padding:8px 14px;border-radius:18px 18px 4px 18px;white-space:pre-wrap}
+.ai .body>*:first-child{margin-top:0}.ai .body>*:last-child{margin-bottom:0}
+.ai pre{background:var(--code);padding:10px;border-radius:8px;overflow-x:auto;font-size:13px}
+.ai code{background:var(--code);padding:1px 4px;border-radius:4px;font-size:.9em}
+.ai pre code{padding:0;background:none}
+.ai table{border-collapse:collapse;display:block;overflow-x:auto}
+.ai th,.ai td{border:1px solid var(--line);padding:4px 8px}
+details.think{color:var(--muted);font-size:14px;margin-bottom:8px;border-left:2px solid var(--line);padding-left:10px}
+details.think summary{cursor:pointer;list-style:none}
+details.think div{white-space:pre-wrap}
+.err{color:#d93025;font-size:14px}
+.turn{margin:0 0 16px}.turn .msg{margin:0}
+.turn.user{display:flex;flex-direction:column;align-items:flex-end}
+.acts{display:flex;gap:4px;margin-top:4px}
+.acts button{background:none;border:none;color:var(--muted);font-size:13px;padding:4px 8px;border-radius:6px}
+.acts button:active{background:var(--code)}
+.acts button:disabled{opacity:.3}
+.nav{color:var(--muted);font-size:13px;align-self:center;min-width:28px;text-align:center}
+body.busy .acts{visibility:hidden}
+.edit{width:100%;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.edit textarea{width:100%;border-radius:12px;max-height:50vh}
+.edit div{display:flex;gap:8px}
+.edit button{border:1px solid var(--line);background:var(--panel);border-radius:16px;padding:4px 14px;font-size:14px}
+.edit button.ok{background:var(--me);color:#fff;border-color:var(--me)}
+.empty{color:var(--muted);text-align:center;margin-top:30vh}
+footer{padding:8px 12px calc(env(safe-area-inset-bottom) + 8px);border-top:1px solid var(--line);background:var(--bg);display:flex;gap:8px;align-items:flex-end}
+textarea{flex:1;resize:none;font:inherit;font-size:16px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:8px 14px;max-height:40vh;outline:none}
+#send{background:var(--me);color:#fff;border:none;border-radius:20px;padding:8px 16px;font-weight:600;min-height:42px}
+#send:disabled{opacity:.4}
+</style>
+</head>
+<body>
+<header>
+  <button class="icon" id="menu" aria-label="对话列表">☰</button>
+  <h1 id="title">DeepSeek</h1>
+  <select id="model" aria-label="模型">
+    <option value="deepseek-flash">Flash（快）</option>
+    <option value="deepseek-v4-pro">V4 Pro（强）</option>
+  </select>
+  <button class="icon" id="new">新对话</button>
+</header>
+<div id="shade"></div>
+<nav id="drawer">
+  <div class="top"><span>对话列表</span><button class="icon" id="new2">＋ 新对话</button></div>
+  <div id="sessions"></div>
+</nav>
+<div id="log"></div>
+<footer>
+  <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+  <button id="send">发送</button>
+</footer>
+<script>
+const $ = s => document.querySelector(s);
+const log = $('#log'), input = $('#input'), sendBtn = $('#send'), modelSel = $('#model');
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+// 对话是一棵树：每条消息记着 parent 和 kids；sel 是当前显示的那条分支
+// 多个对话（session），每个对话是一棵分支树
+// 手机版：记录只存在这台手机的浏览器里（localStorage），不上传到任何服务器
+// 密钥第一次从链接 #k=... 读进来存在手机里，然后马上从地址栏抹掉
+const API = 'https://api.deepseek.com/chat/completions';
+const MODELS = ['deepseek-flash', 'deepseek-v4-pro'];
+(function takeKey(){
+  const m = location.hash.match(/[#&]k=([^&]+)/);
+  if (m){ store.set('ds-key', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
+})();
+function apiKey(){ return store.get('ds-key', ''); }
+const db = {list: []};
+let cur = newSess(), tree = cur.tree;
+function newSess(){ return {id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), updated: Date.now(), tree: emptyTree()}; }
+const dirty = new Set(); let saveT = 0;
+function flush(){
+  dirty.clear();
+  const keep = db.list.filter(x => !isEmpty(x));
+  try { localStorage.setItem('ds-db', JSON.stringify(keep)); }
+  catch { alert('手机里存不下了，删掉几个旧对话再试。'); }
+}
+// 密钥用密码加密后放在这里（PBKDF2-SHA256 + AES-GCM），输对密码才能解开
+const VAULT = {"iter":1500000,"salt":"QQr/EmbdMbeUO+nOLs7UGg==","iv":"YfgYwTuxPnFQJqcX","ct":"924rkFPJoIZRTw4J4rQJTr1yDgwJ0dBMSm1M0yXMp+9O/BxyYW7W1s1L35Ab8qqC1kCM"};
+async function unlock(pw){
+  const b = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  const k = await crypto.subtle.deriveKey({name: 'PBKDF2', salt: b(VAULT.salt), iterations: VAULT.iter, hash: 'SHA-256'}, base, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+  return new TextDecoder().decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: b(VAULT.iv)}, k, b(VAULT.ct)));
+}
+function askKey(){
+  log.innerHTML = '<div class="empty">请输入密码<br><br><input id="keyin" type="password" inputmode="numeric" autocomplete="current-password" style="font:inherit;font-size:20px;text-align:center;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--text);width:60%"><br><br><button class="icon" id="keyok">进入</button><div id="keymsg" style="margin-top:12px;font-size:14px"></div></div>';
+  const go = async () => {
+    const v = $('#keyin').value.trim(); if (!v) return;
+    $('#keymsg').textContent = '解锁中…'; $('#keyok').disabled = true;
+    try { store.set('ds-key', await unlock(v)); boot(); }
+    catch { $('#keymsg').textContent = '密码不对'; $('#keyok').disabled = false; }
+  };
+  $('#keyok').onclick = go;
+  $('#keyin').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#keyin').focus();
+}
+async function boot(){
+  if (!apiKey()){ askKey(); return; }
+  const list = store.get('ds-db', []);
+  db.list = Array.isArray(list) ? list : [];
+  const want = store.get('ds-cur', null);
+  const pick = list.find(x => x.id === want) || list.slice().sort((a, b) => b.updated - a.updated)[0];
+  if (pick){ cur = pick; tree = pick.tree; } else db.list.push(cur);
+  render();
+}
+modelSel.value = store.get('ds-model', 'deepseek-flash');
+let busy = false, ctrl = null;
+
+function emptyTree(){ return {seq: 0, nodes: {root: {id: 'root', kids: [], sel: 0}}}; }
+function fromList(list){ // 旧版的线性记录转成树
+  const t = emptyTree(); let p = 'root';
+  for (const m of list){ const n = addNode(t, p, {role: m.role, content: m.content, reasoning: m.reasoning, error: m.error}); p = n.id; }
+  return t;
+}
+function addNode(t, parentId, data){
+  const id = 'n' + (++t.seq), parent = t.nodes[parentId];
+  const n = Object.assign({id, parent: parentId, kids: [], sel: 0}, data);
+  t.nodes[id] = n; parent.kids.push(id); parent.sel = parent.kids.length - 1;
+  return n;
+}
+function path(){ // 从根走当前选中的分支
+  const out = []; let n = tree.nodes.root;
+  while (n.kids.length){ n = tree.nodes[n.kids[Math.min(n.sel, n.kids.length - 1)]]; out.push(n); }
+  return out;
+}
+function save(){
+  cur.tree = tree; store.set('ds-cur', cur.id);
+  if (isEmpty(cur)) return; // 空对话不存
+  dirty.add(cur); clearTimeout(saveT); saveT = setTimeout(flush, 400);
+}
+function titleOf(sess){
+  let n = sess.tree.nodes.root;
+  while (n.kids.length){ n = sess.tree.nodes[n.kids[Math.min(n.sel, n.kids.length - 1)]]; if (n.role === 'user') return n.content.replace(/\s+/g, ' ').slice(0, 40); }
+  return '新对话';
+}
+function isEmpty(sess){ return !sess.tree.nodes.root.kids.length; }
+function when(t){
+  const d = new Date(t), now = new Date(), pad = x => String(x).padStart(2, '0');
+  const hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+  return d.toDateString() === now.toDateString() ? '今天 ' + hm : (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+}
+function stopIfBusy(){ if (busy && ctrl) ctrl.abort(); }
+function openDrawer(){ listSessions(); document.body.classList.add('open'); }
+function closeDrawer(){ document.body.classList.remove('open'); }
+function listSessions(){
+  const box = $('#sessions'); box.innerHTML = '';
+  db.list.filter(x => x === cur || !isEmpty(x)).sort((a, b) => b.updated - a.updated).forEach(x => {
+    const row = document.createElement('div'); row.className = 'sess' + (x === cur ? ' cur' : '');
+    const pick = document.createElement('button'); pick.className = 'pick';
+    pick.innerHTML = '<span class="t"></span><span class="d"></span>';
+    pick.querySelector('.t').textContent = titleOf(x); pick.querySelector('.d').textContent = when(x.updated);
+    pick.onclick = () => switchTo(x);
+    const del = document.createElement('button'); del.className = 'del'; del.textContent = '×'; del.setAttribute('aria-label', '删除');
+    del.onclick = () => deleteSession(x);
+    row.append(pick, del); box.appendChild(row);
+  });
+}
+function switchTo(x){
+  if (x !== cur){ stopIfBusy(); cur = x; tree = x.tree; render(); }
+  closeDrawer();
+}
+function newSession(){
+  if (!isEmpty(cur) || busy){
+    stopIfBusy();
+    const x = newSess();
+    db.list.push(x); cur = x; tree = x.tree; render();
+  }
+  closeDrawer(); input.focus();
+}
+function deleteSession(x){
+  if (!isEmpty(x) && !confirm('删除「' + titleOf(x) + '」？删了就找不回来了。')) return;
+  if (x === cur) stopIfBusy();
+  db.list = db.list.filter(y => y !== x); dirty.delete(x);
+  flush();
+  if (!db.list.length) db.list.push(newSess());
+  if (x === cur){ cur = db.list.slice().sort((a, b) => b.updated - a.updated)[0]; tree = cur.tree; render(); }
+  else save();
+  listSessions();
+}
+
+function md(t){
+  if (window.marked && window.DOMPurify) return DOMPurify.sanitize(marked.parse(t));
+  const d = document.createElement('div'); d.style.whiteSpace = 'pre-wrap'; d.textContent = t; return d.outerHTML;
+}
+function bubble(n){
+  const turn = document.createElement('div');
+  turn.className = 'turn ' + (n.role === 'user' ? 'user' : 'bot');
+  const el = document.createElement('div');
+  el.className = 'msg ' + (n.role === 'user' ? 'me' : 'ai');
+  if (n.role === 'user') el.textContent = n.content; else fill(el, n);
+  turn.appendChild(el);
+  const acts = document.createElement('div'); acts.className = 'acts';
+  const btn = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; acts.appendChild(b); return b; };
+  const parent = tree.nodes[n.parent];
+  if (parent.kids.length > 1){ // 分支切换 ‹ 2/3 ›
+    const k = parent.kids.indexOf(n.id);
+    const prev = btn('‹', () => { parent.sel = k - 1; save(); render(); });
+    const lab = document.createElement('span'); lab.className = 'nav'; lab.textContent = (k + 1) + '/' + parent.kids.length; acts.appendChild(lab);
+    const next = btn('›', () => { parent.sel = k + 1; save(); render(); });
+    prev.disabled = k === 0; next.disabled = k === parent.kids.length - 1;
+  }
+  if (n.role === 'user'){
+    btn('编辑', () => startEdit(turn, n));
+    btn('重发', () => { if (!busy) generate(n.id); });
+  } else {
+    const c = btn('复制', () => { c.textContent = copyText(n.content) ? '已复制' : '复制失败'; setTimeout(() => c.textContent = '复制', 1500); });
+    btn('重新生成', () => { if (!busy) generate(n.parent); });
+  }
+  turn.appendChild(acts);
+  log.appendChild(turn); return el;
+}
+function copyText(t){
+  const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta);
+  ta.select(); ta.setSelectionRange(0, t.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch {}
+  ta.remove(); return ok;
+}
+function startEdit(turn, n){
+  if (busy) return;
+  turn.innerHTML = '<div class="edit"><textarea rows="2"></textarea><div><button>取消</button><button class="ok">发送</button></div></div>';
+  const ta = turn.querySelector('textarea'), [cancel, ok] = turn.querySelectorAll('button');
+  ta.value = n.content;
+  const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
+  ta.oninput = fit; fit(); ta.focus();
+  cancel.onclick = render;
+  ok.onclick = () => { // 编辑 = 新开一个兄弟分支，旧的还在
+    const t = ta.value.trim(); if (!t) return;
+    const m = addNode(tree, n.parent, {role: 'user', content: t});
+    generate(m.id);
+  };
+}
+function fill(el, m){
+  el.innerHTML = '';
+  if (m.reasoning){
+    const d = document.createElement('details'); d.className = 'think'; d.open = !m.content;
+    d.innerHTML = '<summary>💭 思考过程</summary>';
+    const t = document.createElement('div'); t.textContent = m.reasoning; d.appendChild(t);
+    el.appendChild(d);
+  }
+  const b = document.createElement('div'); b.className = 'body'; b.innerHTML = md(m.content || '');
+  el.appendChild(b);
+  if (m.error){ const e = document.createElement('div'); e.className = 'err'; e.textContent = m.error; el.appendChild(e); }
+}
+function render(){
+  log.innerHTML = '';
+  const p = path();
+  if (!p.length) log.innerHTML = '<div class="empty">开始和 DeepSeek 聊天吧</div>';
+  $('#title').textContent = p.length ? titleOf(cur) : 'DeepSeek';
+  let last = null; p.forEach(n => last = bubble(n)); scroll(true);
+  save(); return last;
+}
+function nearBottom(){ return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
+function scroll(force){ if (force || nearBottom()) log.scrollTop = log.scrollHeight; }
+function grow(){ input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; }
+
+function send(){
+  if (busy){ ctrl && ctrl.abort(); return; }
+  const text = input.value.trim(); if (!text) return;
+  input.value = ''; grow();
+  const p = path(), last = p.length ? p[p.length - 1].id : 'root';
+  const u = addNode(tree, last, {role: 'user', content: text});
+  generate(u.id);
+}
+async function generate(userId){ // 在这条用户消息下面新开一条回答
+  cur.updated = Date.now();
+  const ai = addNode(tree, userId, {role: 'assistant', content: '', reasoning: ''});
+  const history = path().filter(n => n.content && n.id !== ai.id).map(n => ({role: n.role, content: n.content}));
+  busy = true; document.body.classList.add('busy'); sendBtn.textContent = '停止'; ctrl = new AbortController();
+  const el = render(); el.querySelector('.body').textContent = '…'; scroll(true);
+  let raf = 0; const paint = () => { raf = 0; const nb = nearBottom(); fill(el, ai); if (nb) scroll(true); };
+  try {
+    const model = MODELS.includes(modelSel.value) ? modelSel.value : 'deepseek-flash';
+    const r = await fetch(API, {method:'POST', headers:{'Content-Type':'application/json', 'Authorization': 'Bearer ' + apiKey()},
+      body: JSON.stringify({model, messages: history, stream: true, thinking: {type: 'disabled'}}), signal: ctrl.signal}); // 不要思考模式
+    if (!r.ok){ let e = await r.text(); try { const j = JSON.parse(e); e = (j.error && (j.error.message || j.error)) || e; } catch {} throw new Error('出错了（' + r.status + '）：' + String(e).slice(0, 300)); }
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;){
+      const {value, done} = await reader.read(); if (done) break;
+      buf += dec.decode(value, {stream:true});
+      const lines = buf.split('\n'); buf = lines.pop();
+      for (const line of lines){
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim(); if (data === '[DONE]') continue;
+        try {
+          const d = JSON.parse(data).choices?.[0]?.delta || {};
+          if (d.reasoning_content) ai.reasoning += d.reasoning_content;
+          if (d.content) ai.content += d.content;
+        } catch {}
+      }
+      if (!raf) raf = requestAnimationFrame(paint);
+    }
+  } catch (e){
+    if (e.name !== 'AbortError') ai.error = e.message.includes('fetch') ? '连不上 DeepSeek，检查一下手机网络。' : e.message;
+  }
+  if (!ai.content && !ai.error) ai.error = '（已停止）';
+  cancelAnimationFrame(raf);
+  busy = false; document.body.classList.remove('busy'); sendBtn.textContent = '发送'; ctrl = null;
+  const top = log.scrollTop, nb = nearBottom(); render(); if (!nb) log.scrollTop = top; // 回答完刷新按钮，不打断你往上翻
+}
+
+sendBtn.onclick = send;
+input.addEventListener('input', grow);
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(hover:hover)').matches){ e.preventDefault(); send(); } });
+modelSel.onchange = () => store.set('ds-model', modelSel.value);
+$('#new').onclick = newSession;
+$('#new2').onclick = newSession;
+$('#menu').onclick = openDrawer;
+$('#shade').onclick = closeDrawer;
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+boot();
+</script>
+</body>
+</html>
