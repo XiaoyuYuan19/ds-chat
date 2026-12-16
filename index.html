@@ -69,6 +69,16 @@ footer{padding:8px 12px calc(env(safe-area-inset-bottom) + 8px);border-top:1px s
 textarea{flex:1;resize:none;font:inherit;font-size:16px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:8px 14px;max-height:40vh;outline:none}
 #send{background:var(--me);color:#fff;border:none;border-radius:20px;padding:8px 16px;font-weight:600;min-height:42px}
 #send:disabled{opacity:.4}
+#sheet{position:fixed;inset:0;background:var(--bg);z-index:12;display:none;flex-direction:column;padding-top:env(safe-area-inset-top)}
+body.sheet #sheet{display:flex}
+#sheet .top{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);font-weight:600}
+#sheet .scroll{flex:1;overflow-y:auto;padding:12px 16px calc(env(safe-area-inset-bottom) + 16px)}
+#sheet h2{font-size:15px;margin:14px 0 4px}
+#sheet .hint{color:var(--muted);font-size:13px;margin:0 0 6px}
+#sheet textarea{width:100%;border-radius:12px;max-height:none;font-size:15px}
+#sheet .row{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+#ctxbtn.on{border-color:var(--me);color:var(--me)}
+.cut{color:var(--muted);font-size:12px;text-align:center;margin:0 0 16px;border-top:1px dashed var(--line);padding-top:6px}
 </style>
 </head>
 <body>
@@ -79,8 +89,24 @@ textarea{flex:1;resize:none;font:inherit;font-size:16px;color:var(--text);backgr
     <option value="deepseek-flash">Flash（快）</option>
     <option value="deepseek-v4-pro">V4 Pro（强）</option>
   </select>
+  <button class="icon" id="ctxbtn">设定</button>
   <button class="icon" id="new">新对话</button>
 </header>
+<div id="sheet">
+  <div class="top"><span>设定与前情</span><button class="icon" id="sheetClose">完成</button></div>
+  <div class="scroll">
+    <h2>设定卡</h2>
+    <p class="hint">人设、世界观、写法规则（字数、格式、选项……）。每次都放在最前面发给模型，不会被聊天记录埋掉。</p>
+    <textarea id="card" rows="8" placeholder="留空也可以：整理过前情之后，会自动把第一条消息当作设定一起发。"></textarea>
+    <div class="row"><button class="icon" id="cardFirst">用第一条消息填入</button></div>
+    <h2>前情提要</h2>
+    <p class="hint" id="sumInfo"></p>
+    <textarea id="sum" rows="12" placeholder="还没有。对话变长后会自动整理（用 Flash，很便宜）。"></textarea>
+    <div class="row"><button class="icon" id="sumNow">现在整理</button></div>
+    <p class="hint" id="ctxInfo" style="margin-top:12px"></p>
+  </div>
+</div>
+
 <div id="shade"></div>
 <nav id="drawer">
   <div class="top"><span>对话列表</span><button class="icon" id="new2">＋ 新对话</button></div>
@@ -163,6 +189,109 @@ function addNode(t, parentId, data){
   t.nodes[id] = n; parent.kids.push(id); parent.sel = parent.kids.length - 1;
   return n;
 }
+// ===== 上下文管理：设定卡 + 前情提要 + 最近原文 =====
+// 前情提要存在消息节点上（node.summary = 从开头到这条为止的提要），分支共用前面的提要
+const KEEP = 40;          // 提要之后至少保留这么多条原文
+const TRIG_N = 60, TRIG_CHARS = 30000; // 提要之后的原文超过这么多就整理一次
+function talk(p){ return p.filter(n => n.content); }
+function lastSum(p){ for (let i = p.length - 1; i >= 0; i--) if (p[i].summary) return i; return -1; }
+function buildContext(p, sess){
+  p = talk(p); const k = lastSum(p), card = (sess.card || '').trim(), parts = [];
+  if (card) parts.push('【设定卡】\n' + card);
+  if (k >= 0){
+    const first = p.find(n => n.role === 'user');
+    if (first) parts.push('【开场设定（第一条消息原文）】\n' + first.content);
+    parts.push('【前情提要】（更早的对话已整理在这里）\n' + p[k].summary);
+  }
+  const out = [];
+  if (parts.length) out.push({role: 'system', content: parts.join('\n\n') + '\n\n请始终遵守以上设定和用户提过的写法要求，与前情保持一致，接着下面最近的对话往下写。'});
+  for (const n of p.slice(k + 1)) out.push({role: n.role, content: n.content});
+  return out;
+}
+const summing = new Set();
+async function maybeSummarize(sess, force){
+  if (summing.has(sess)) return;
+  const t = sess.tree, p = []; let n = t.nodes.root;
+  while (n.kids.length){ n = t.nodes[n.kids[Math.min(n.sel, n.kids.length - 1)]]; if (n.content) p.push(n); }
+  const k = lastSum(p), tail = p.slice(k + 1), chars = tail.reduce((a, x) => a + x.content.length, 0);
+  if (!force && tail.length <= TRIG_N && chars <= TRIG_CHARS) return;
+  let cut = p.length - 1 - (force ? 4 : KEEP);       // 整理到这条为止（含）
+  while (cut > k && p[cut].role !== 'assistant') cut--; // 停在 AI 的回答上，后面从用户消息接着
+  if (cut <= k) return;
+  summing.add(sess); ctxMark();
+  try {
+    const j = {summary: await summarize(k >= 0 ? p[k].summary : '', sess.card || '', p.slice(k + 1, cut + 1))};
+    if (!j.summary) throw new Error('空的提要');
+    p[cut].summary = j.summary;
+    clearTimeout(saveT); saveT = setTimeout(flush, 400);
+    if (sess === cur && !busy) render();
+  } catch (e){ console.log('整理前情失败', e); }
+  summing.delete(sess); ctxMark();
+  if (sess === cur) fillSheet(true);
+}
+function ctxMark(){ const b = $('#ctxbtn'); b.textContent = summing.has(cur) ? '整理中…' : '设定'; b.classList.toggle('on', !!(cur.card || '').trim()); }
+let sheetSumNode = null;
+function fillSheet(keepCard){
+  const p = talk(path()), k = lastSum(p);
+  if (!keepCard) $('#card').value = cur.card || '';
+  sheetSumNode = k >= 0 ? p[k] : null;
+  $('#sum').value = sheetSumNode ? sheetSumNode.summary : '';
+  $('#sum').readOnly = !sheetSumNode; // 还没有提要时不能在这里写（写了也没地方存）
+  $('#sumInfo').textContent = summing.has(cur) ? '正在整理…（不影响继续聊天）'
+    : k >= 0 ? '已整理前 ' + (k + 1) + ' 条；之后的 ' + (p.length - k - 1) + ' 条原文直接发送。写错了可以直接改。'
+    : '还没有提要，现在每次都发全部 ' + p.length + ' 条原文。';
+  const ctx = buildContext(path(), cur), n = ctx.reduce((a, x) => a + x.content.length, 0);
+  $('#ctxInfo').textContent = '下一条消息大约会发送 ' + n.toLocaleString() + ' 字给模型' + (k < 0 && p.length ? '（整理之前是全部原文）' : '') + '。';
+}
+function openSheet(){ if (busy) return; fillSheet(); document.body.classList.add('sheet'); }
+function closeSheet(){
+  cur.card = $('#card').value; keepCard(cur);
+  if (sheetSumNode && $('#sum').value.trim()) sheetSumNode.summary = $('#sum').value;
+  document.body.classList.remove('sheet'); save(); ctxMark(); render();
+}
+
+const SUM_PROMPT = `你是这场长篇文字互动（角色扮演 / 文字游戏）的记录员。下面给你【设定】、【旧的前情提要】和【新的一段对话原文】。
+请把旧提要和新对话合并成一份新的【前情提要】，让接着写的人只看提要就不会写错。要求：
+- 用中文，按下面的小标题写，每条简短具体，保留名字、称呼、数字、地点、物品等细节。
+- 只记原文里明确出现过的事实，不确定的（比如性别、年龄）就不写；不要编造，不要评价，不要续写。
+- 新对话里和旧提要冲突的，以新对话为准。
+- 总长度控制在 2500 字以内；越早的情节可以写得越概括，最近的写得越细。
+
+## 人物
+（每个人物：名字/称呼、身份、外貌特征、性格、说话方式，以及和其他人物关系的当前状态）
+## 已经发生的情节
+（按时间顺序，关键事件、转折、做过的承诺和选择）
+## 当前状态
+（此刻的时间、地点、场景、人物的衣着/姿势/情绪，上一段停在哪里）
+## 伏笔与未完成的事
+## 用户提过的写法要求
+（对话中用户要求过的格式、字数、风格、选项等，原样记下）
+
+只输出前情提要本身。`;
+async function summarize(prev, card, msgs){ // 旧提要 + 新的一段原文 → 新提要；原文太长分几次滚动整理
+  const chunks = []; let c = [], size = 0;
+  for (const m of msgs){ if (c.length && size + m.content.length > 30000){ chunks.push(c); c = []; size = 0; } c.push(m); size += m.content.length; }
+  if (c.length) chunks.push(c);
+  for (const ch of chunks){
+    const text = ch.map(m => (m.role === 'user' ? '【用户】' : '【AI】') + m.content).join('\n\n');
+    const user = '【设定】\n' + (card || '（无）') + '\n\n【旧的前情提要】\n' + (prev || '（无，这是开头）') + '\n\n【新的一段对话原文】\n' + text;
+    const r = await fetch(API, {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey()},
+      body: JSON.stringify({model: 'deepseek-flash', stream: false, thinking: {type: 'disabled'}, messages: [{role: 'system', content: SUM_PROMPT}, {role: 'user', content: user}]})});
+    if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+    const out = ((await r.json()).choices?.[0]?.message?.content || '').trim();
+    if (out) prev = out;
+  }
+  return prev;
+}
+// 设定卡留底：每个对话最近 30 次改动存一份，万一被覆盖还能找回
+function keepCard(sess){
+  const t = (sess.card || '').trim(); if (!t) return;
+  const h = store.get('ds-card-hist', []);
+  const last = h.filter(x => x.id === sess.id).pop();
+  if (last && last.text === t) return;
+  h.push({id: sess.id, t: Date.now(), text: t});
+  store.set('ds-card-hist', h.slice(-30));
+}
 function path(){ // 从根走当前选中的分支
   const out = []; let n = tree.nodes.root;
   while (n.kids.length){ n = tree.nodes[n.kids[Math.min(n.sel, n.kids.length - 1)]]; out.push(n); }
@@ -176,9 +305,9 @@ function save(){
 function titleOf(sess){
   let n = sess.tree.nodes.root;
   while (n.kids.length){ n = sess.tree.nodes[n.kids[Math.min(n.sel, n.kids.length - 1)]]; if (n.role === 'user') return n.content.replace(/\s+/g, ' ').slice(0, 40); }
-  return '新对话';
+  return (sess.card || '').trim() ? '（设定）' + sess.card.replace(/\s+/g, ' ').slice(0, 30) : '新对话';
 }
-function isEmpty(sess){ return !sess.tree.nodes.root.kids.length; }
+function isEmpty(sess){ return !sess.tree.nodes.root.kids.length && !(sess.card || '').trim(); } // 只写了设定卡的对话也要存
 function when(t){
   const d = new Date(t), now = new Date(), pad = x => String(x).padStart(2, '0');
   const hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
@@ -292,7 +421,13 @@ function render(){
   const p = path();
   if (!p.length) log.innerHTML = '<div class="empty">开始和 DeepSeek 聊天吧</div>';
   $('#title').textContent = p.length ? titleOf(cur) : 'DeepSeek';
-  let last = null; p.forEach(n => last = bubble(n)); scroll(true);
+  const tp = talk(p), k = lastSum(tp), mark = k >= 0 ? tp[k] : null;
+  let last = null;
+  p.forEach(n => {
+    last = bubble(n);
+    if (n === mark){ const d = document.createElement('div'); d.className = 'cut'; d.textContent = '以上 ' + (k + 1) + ' 条已整理进前情提要（点右上「设定」查看）'; log.appendChild(d); }
+  });
+  scroll(true); ctxMark();
   save(); return last;
 }
 function nearBottom(){ return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
@@ -310,7 +445,7 @@ function send(){
 async function generate(userId){ // 在这条用户消息下面新开一条回答
   cur.updated = Date.now();
   const ai = addNode(tree, userId, {role: 'assistant', content: '', reasoning: ''});
-  const history = path().filter(n => n.content && n.id !== ai.id).map(n => ({role: n.role, content: n.content}));
+  const sess = cur, history = buildContext(path().filter(n => n.id !== ai.id), cur);
   busy = true; document.body.classList.add('busy'); sendBtn.textContent = '停止'; ctrl = new AbortController();
   const el = render(); el.querySelector('.body').textContent = '…'; scroll(true);
   let raf = 0; const paint = () => { raf = 0; const nb = nearBottom(); fill(el, ai); if (nb) scroll(true); };
@@ -342,6 +477,7 @@ async function generate(userId){ // 在这条用户消息下面新开一条回�
   cancelAnimationFrame(raf);
   busy = false; document.body.classList.remove('busy'); sendBtn.textContent = '发送'; ctrl = null;
   const top = log.scrollTop, nb = nearBottom(); render(); if (!nb) log.scrollTop = top; // 回答完刷新按钮，不打断你往上翻
+  if (!ai.error) maybeSummarize(sess); // 原文太长了就在后台整理成前情提要
 }
 
 sendBtn.onclick = send;
@@ -351,6 +487,24 @@ modelSel.onchange = () => store.set('ds-model', modelSel.value);
 $('#new').onclick = newSession;
 $('#new2').onclick = newSession;
 $('#menu').onclick = openDrawer;
+$('#ctxbtn').onclick = openSheet;
+$('#sheetClose').onclick = closeSheet;
+$('#cardFirst').onclick = () => { const f = talk(path()).find(n => n.role === 'user'); if (f){ $('#card').value = f.content; cur.card = f.content; save(); } };
+$('#sumNow').onclick = () => { cur.card = $('#card').value; save(); maybeSummarize(cur, true); fillSheet(true); };
+// 边写边存：不用点「完成」，切走、返回、关掉都不会丢
+let cardT = 0;
+$('#card').oninput = () => { cur.card = $('#card').value; save(); clearTimeout(cardT); cardT = setTimeout(() => keepCard(cur), 3000); };
+$('#sum').oninput = () => { if (sheetSumNode && $('#sum').value.trim()){ sheetSumNode.summary = $('#sum').value; save(); } };
+// 同一部手机上开着别的页面存了新内容：这里马上换成新的，免得旧页面把新内容盖掉
+addEventListener('storage', e => {
+  if (e.key !== 'ds-db' || !e.newValue || busy) return;
+  try {
+    const list = JSON.parse(e.newValue); const id = cur.id;
+    db.list = list; const same = list.find(x => x.id === id);
+    if (same){ cur = same; tree = same.tree; } else if (!isEmpty(cur)) { cur = list.slice().sort((a, b) => b.updated - a.updated)[0] || cur; tree = cur.tree; } else db.list.push(cur);
+    if (document.body.classList.contains('sheet')) fillSheet(); render();
+  } catch {}
+});
 $('#shade').onclick = closeDrawer;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();
