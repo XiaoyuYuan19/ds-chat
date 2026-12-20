@@ -57,6 +57,7 @@ details.think div{white-space:pre-wrap}
 .acts button{background:none;border:none;color:var(--muted);font-size:13px;padding:4px 8px;border-radius:6px}
 .acts button:active{background:var(--code)}
 .acts button:disabled{opacity:.3}
+#autoAll:disabled{opacity:.4}
 .nav{color:var(--muted);font-size:13px;align-self:center;min-width:28px;text-align:center}
 body.busy .acts{visibility:hidden}
 .edit{width:100%;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
@@ -98,7 +99,8 @@ body.sheet #sheet{display:flex}
     <h2>设定卡</h2>
     <p class="hint">人设、世界观、写法规则（字数、格式、选项……）。每次都放在最前面发给模型，不会被聊天记录埋掉。</p>
     <textarea id="card" rows="8" placeholder="留空也可以：整理过前情之后，会自动把第一条消息当作设定一起发。"></textarea>
-    <div class="row"><button class="icon" id="cardFirst">用第一条消息填入</button></div>
+    <div class="row"><button class="icon" id="autoAll">从聊天整理人设和前情</button> <button class="icon" id="cardFirst">用第一条消息填入</button></div>
+    <p class="hint" id="autoInfo"></p>
     <h2>前情提要</h2>
     <p class="hint" id="sumInfo"></p>
     <textarea id="sum" rows="12" placeholder="还没有。对话变长后会自动整理（用 Flash，很便宜）。"></textarea>
@@ -215,19 +217,21 @@ async function maybeSummarize(sess, force){
   while (n.kids.length){ n = t.nodes[n.kids[Math.min(n.sel, n.kids.length - 1)]]; if (n.content) p.push(n); }
   const k = lastSum(p), tail = p.slice(k + 1), chars = tail.reduce((a, x) => a + x.content.length, 0);
   if (!force && tail.length <= TRIG_N && chars <= TRIG_CHARS) return;
-  let cut = p.length - 1 - (force ? 4 : KEEP);       // 整理到这条为止（含）
+  let cut = p.length - 1 - (typeof force === 'number' ? force : force ? 4 : KEEP);       // 整理到这条为止（含）
   while (cut > k && p[cut].role !== 'assistant') cut--; // 停在 AI 的回答上，后面从用户消息接着
   if (cut <= k) return;
-  summing.add(sess); ctxMark();
+  summing.add(sess); ctxMark(); let ok = false;
   try {
     const j = {summary: await summarize(k >= 0 ? p[k].summary : '', sess.card || '', p.slice(k + 1, cut + 1))};
     if (!j.summary) throw new Error('空的提要');
     p[cut].summary = j.summary;
     clearTimeout(saveT); saveT = setTimeout(flush, 400);
     if (sess === cur && !busy) render();
+    ok = true;
   } catch (e){ console.log('整理前情失败', e); }
   summing.delete(sess); ctxMark();
   if (sess === cur) fillSheet(true);
+  return ok;
 }
 function ctxMark(){ const b = $('#ctxbtn'); b.textContent = summing.has(cur) ? '整理中…' : '设定'; b.classList.toggle('on', !!(cur.card || '').trim()); }
 let sheetSumNode = null;
@@ -237,6 +241,7 @@ function fillSheet(keepCard){
   sheetSumNode = k >= 0 ? p[k] : null;
   $('#sum').value = sheetSumNode ? sheetSumNode.summary : '';
   $('#sum').readOnly = !sheetSumNode; // 还没有提要时不能在这里写（写了也没地方存）
+  if (!summing.has(cur)) $('#autoInfo').textContent = '';
   $('#sumInfo').textContent = summing.has(cur) ? '正在整理…（不影响继续聊天）'
     : k >= 0 ? '已整理前 ' + (k + 1) + ' 条；之后的 ' + (p.length - k - 1) + ' 条原文直接发送。写错了可以直接改。'
     : '还没有提要，现在每次都发全部 ' + p.length + ' 条原文。';
@@ -268,15 +273,33 @@ const SUM_PROMPT = `你是这场长篇文字互动（角色扮演 / 文字游戏
 （对话中用户要求过的格式、字数、风格、选项等，原样记下）
 
 只输出前情提要本身。`;
-async function summarize(prev, card, msgs){ // 旧提要 + 新的一段原文 → 新提要；原文太长分几次滚动整理
+function summarize(prev, card, msgs){ return rolling(SUM_PROMPT, '【旧的前情提要】', prev, card, msgs); }
+const CARD_PROMPT = `你在帮用户把一场长篇文字互动（角色扮演 / 文字游戏）整理成一张【设定卡】。设定卡每次都会放在最前面发给模型，用来保证人设和写法不跑偏。
+下面给你【已经整理的设定卡】（可能是空的）和【新的一段对话原文】。请把两者合并成一张新的设定卡。要求：
+- 用中文，按下面的小标题写，简短具体，保留名字、称呼、数字等细节。
+- 只写长期不变的东西：人设、世界观、规则、写法要求。不写具体情节（情节另有前情提要）。
+- 只记原文里明确出现过的内容，不确定的（比如性别、年龄）就不写；不要编造，不要评价。
+- 用户在对话里改过的设定，以最新的为准。
+- 总长度控制在 1500 字以内。
+
+## 人物设定
+（每个人物：名字/称呼、身份、外貌、性格、说话方式、和其他人物的关系）
+## 世界观与规则
+（背景、时代、地点、特殊规则或系统）
+## 写法要求
+（用户要求过的视角、格式、字数、风格、选项等，尽量原样记下）
+
+只输出设定卡本身。`;
+function makeCard(prev, msgs){ return rolling(CARD_PROMPT, '【已经整理的设定卡】', prev, '', msgs); }
+async function rolling(prompt, prevLabel, prev, card, msgs){ // 旧结果 + 新的一段原文 → 新结果；原文太长分几次滚动整理
   const chunks = []; let c = [], size = 0;
   for (const m of msgs){ if (c.length && size + m.content.length > 30000){ chunks.push(c); c = []; size = 0; } c.push(m); size += m.content.length; }
   if (c.length) chunks.push(c);
   for (const ch of chunks){
     const text = ch.map(m => (m.role === 'user' ? '【用户】' : '【AI】') + m.content).join('\n\n');
-    const user = '【设定】\n' + (card || '（无）') + '\n\n【旧的前情提要】\n' + (prev || '（无，这是开头）') + '\n\n【新的一段对话原文】\n' + text;
+    const user = (prompt === SUM_PROMPT ? '【设定】\n' + (card || '（无）') + '\n\n' : '') + prevLabel + '\n' + (prev || '（无，这是开头）') + '\n\n【新的一段对话原文】\n' + text;
     const r = await fetch(API, {method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey()},
-      body: JSON.stringify({model: 'deepseek-flash', stream: false, thinking: {type: 'disabled'}, messages: [{role: 'system', content: SUM_PROMPT}, {role: 'user', content: user}]})});
+      body: JSON.stringify({model: 'deepseek-flash', stream: false, thinking: {type: 'disabled'}, messages: [{role: 'system', content: prompt}, {role: 'user', content: user}]})});
     if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
     const out = ((await r.json()).choices?.[0]?.message?.content || '').trim();
     if (out) prev = out;
@@ -490,6 +513,29 @@ $('#menu').onclick = openDrawer;
 $('#ctxbtn').onclick = openSheet;
 $('#sheetClose').onclick = closeSheet;
 $('#cardFirst').onclick = () => { const f = talk(path()).find(n => n.role === 'user'); if (f){ $('#card').value = f.content; cur.card = f.content; save(); } };
+// 以前的老对话：从聊天记录里整理出设定卡和前情提要（原来的设定卡先留底，可以找回）
+$('#autoAll').onclick = async () => {
+  const sess = cur, p = talk(path());
+  if (summing.has(sess) || !p.length) return;
+  const info = t => { if (sess === cur) $('#autoInfo').textContent = t; };
+  sess.card = $('#card').value; keepCard(sess);
+  summing.add(sess); ctxMark(); $('#card').readOnly = true; $('#autoAll').disabled = true;
+  info('正在从 ' + p.length + ' 条消息里整理人设……（不影响继续聊天）');
+  let cardOk = false;
+  try {
+    const c = await makeCard('', p);
+    if (!c) throw new Error('空的设定卡');
+    sess.card = c; keepCard(sess);
+    if (sess === cur) $('#card').value = c;
+    save(); cardOk = true;
+  } catch (e){ info('整理人设失败：' + e.message); }
+  summing.delete(sess); ctxMark(); $('#card').readOnly = false; $('#autoAll').disabled = false;
+  if (!cardOk) return;
+  info('人设整理好了，正在整理前情……');
+  const had = lastSum(talk(path())) >= 0;
+  const ok = await maybeSummarize(sess, p.length > 2 * KEEP ? KEEP : 4);
+  info(ok || had ? '整理好了。两个框都可以直接改。' : '人设整理好了；前情没整理成功，可以点下面的「现在整理」再试。');
+};
 $('#sumNow').onclick = () => { cur.card = $('#card').value; save(); maybeSummarize(cur, true); fillSheet(true); };
 // 边写边存：不用点「完成」，切走、返回、关掉都不会丢
 let cardT = 0;
